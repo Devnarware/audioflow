@@ -1,0 +1,17 @@
+{
+  "name": "audioflow",
+  "version": "0.1.1",
+  "description": "Pause background music while tutorials play",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "package": "python3 scripts/package.py",
+    "fixture": "python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/fixture",
+    "check:offline": "node scripts/check.mjs"
+  }
+}

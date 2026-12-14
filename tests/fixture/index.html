@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AudioFlow · Playback lab</title>
+<style>
+  * { box-sizing: border-box }
+  body { font: 15px/1.5 system-ui, sans-serif; color: #1b2035; background: #f5f6fc; margin: 0 auto; padding: 4vh 18px; max-width: 700px }
+  header { font-weight: 700; color: #5044d3; display: flex; flex-wrap: wrap; align-items: center; gap: 20px }
+  h1 { letter-spacing: -1px; font-size: 30px; margin: 1em 0 .1em }
+  p { margin: .25em 0 1.3em; color: #565d74 }
+  a { color: #5044d3 }
+  article, iframe { width: 100%; padding: 18px; border-radius: 16px; background: white; border: 1px solid #dfe2ed; margin-bottom: 14px }
+  h2 { font-size: 16px; margin: 0 0 12px }
+  button { font: inherit; font-weight: 550; background: white; color: #4239bb; border: 1px solid #cdd0e7; border-radius: 9px; padding: 7px 13px; cursor: pointer }
+  button:first-of-type { background: #5044d3; color: white; border-color: #5044d3 }
+  output { color: #096150; font-weight: 600 }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+  ol { padding-left: 18px; font: 13px/1.7 ui-monospace, monospace; color: #4c546e }
+  iframe { height: 290px; padding: 0; }
+  body.child { padding: 10px }
+</style>
+<header>AudioFlow · Local lab
+  <a href="?music" target="_blank" rel="noopener">Open music tab</a>
+  <a href="?tutorial" target="_blank" rel="noopener">Open tutorial tab</a>
+</header>
+<main>
+  <h1></h1>
+  <p id="hint"></p>
+  <section></section>
+  <div class="controls" id="tools">
+    <button id="add">Add player</button>
+    <button id="embed">Embed frame</button>
+  </div>
+  <ol aria-live="polite"></ol>
+</main>
+<script src="fixture.js"></script>
+</html>
