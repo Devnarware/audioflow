@@ -11,10 +11,15 @@ test('manifest names existing entry points and needs only storage plus declared 
   assert.deepEqual(manifest.permissions, ['storage']);
   assert.ok(load(manifest.background.service_worker).length);
   assert.ok(load(manifest.action.default_popup).length);
-  const [content] = manifest.content_scripts;
+  const [content, mainHook] = manifest.content_scripts;
   assert.deepEqual(content.matches, ['http://*/*', 'https://*/*']);
   assert.equal(content.all_frames, true);
   for (const path of content.js) assert.ok(load(path).length);
+  assert.equal(mainHook.world, 'MAIN');
+  assert.equal(mainHook.run_at, 'document_start');
+  assert.equal(mainHook.all_frames, true);
+  assert.deepEqual(mainHook.matches, ['http://*/*', 'https://*/*']);
+  for (const path of mainHook.js) assert.ok(load(path).length);
   for (const [size, path] of Object.entries(manifest.icons)) {
     const png = load(path);
     assert.equal(png.subarray(1,4).toString(), 'PNG');
