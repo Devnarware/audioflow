@@ -65,3 +65,25 @@ test('preview fallback never operates on other hosts or a manually paused player
   assert.equal((await l.popup()).pending, 0);
   assert.equal(site.clicks + other.clicks, 0);
 });
+
+test('Spotify Web Player detects /album/ and /episode/ widget links and /embed/playlist/ transports', async () => {
+  for (const [path, href] of [['/', '/album/xyz'], ['/', '/episode/ep1'], ['/embed/playlist/pl1', null]]) {
+    const l = await lab();
+    const site = transport(path);
+    if (href) {
+      site.query = selector => selector.includes('widget') ? { getAttribute: () => href } : null;
+    }
+    const btns = site.buttons;
+    site.buttons = () => [btns()[0]];
+    l.page(1, 0, 'open.spotify.com', site);
+    const [lesson] = l.page(3);
+    site.play();
+    assert.equal((await l.popup()).music, 1);
+    lesson.start();
+    assert.equal((await l.popup()).pending, 1);
+    assert.equal(site.playing, false);
+    lesson.stop();
+    assert.equal((await l.popup()).music, 1);
+    assert.equal(site.playing, true);
+  }
+});

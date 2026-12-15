@@ -30,7 +30,7 @@ async function contact(tab, doc, message) {
   try {
     return await Promise.race([
       chrome.tabs.sendMessage(tab, message, { documentId: doc }),
-      new Promise(resolve => { timeout = setTimeout(() => resolve(null), 1500); })
+      new Promise(resolve => { timeout = setTimeout(() => resolve(null), 2500); })
     ]);
   } catch {
     // A missing receiver usually means navigation, a closed tab or revoked access.
