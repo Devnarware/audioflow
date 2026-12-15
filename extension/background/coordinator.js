@@ -55,6 +55,9 @@ export function observe(state, source, report, receipt = null, now = Date.now())
       suppressedUntil: start && data.intent &&
         (data.gesture || now >= (old?.suppressedUntil ?? 0))
         ? null : old?.suppressedUntil ?? null,
+      pausedFor: old?.pausedFor ?? null,
+      exclusivePauses: old?.exclusivePauses ?? 0,
+      lastPauseOrder: old?.lastPauseOrder ?? null,
       failed: sameRun && old.failed
     };
   });
@@ -84,7 +87,8 @@ export function resetPolicy(state) {
   for (const frame of state.frames) {
     for (const player of frame.players) {
       player.musicPause = player.attempted = player.failed = false;
-      player.suppressedUntil = null;
+      player.suppressedUntil = player.lastPauseOrder = player.pausedFor = null;
+      player.exclusivePauses = 0;
     }
   }
   state.problem = null;
@@ -116,11 +120,28 @@ function exclusive(state, active, now) {
   const [winner, ...others] = active.sort((a, b) =>
     rank(b) - rank(a) || b.player.order - a.player.order);
   winner.player.suppressedUntil = null;
-  return others.filter(entry => !entry.player.failed && !guarded(entry.player))
-    .map(entry => {
-      entry.player.suppressedUntil = now + 750;
-      return { ...pause(state, entry, false), watchReplay: true };
-    });
+  // Suppression prevents a replay from winning, not from being paused.
+  // Issue one command per audible start. Stop fighting a site that continually
+  // restarts itself after the original pause and two corrective pauses.
+  const commands = [];
+  for (const entry of others) {
+    const { player } = entry;
+    if (player.failed || player.lastPauseOrder === player.order) continue;
+    // Scope the retry budget to the competing playback, so a later
+    // interruption gets its own attempts even when the same player returns.
+    if (!guarded(player) || player.pausedFor !== winner.player.order) player.exclusivePauses = 0;
+    if (player.exclusivePauses >= 3) {
+      player.failed = true;
+      state.problem = 'pause';
+      continue;
+    }
+    player.pausedFor = winner.player.order;
+    player.lastPauseOrder = player.order;
+    player.exclusivePauses++;
+    player.suppressedUntil = now + 750;
+    commands.push({ ...pause(state, entry, false), watchReplay: true });
+  }
+  return commands;
 }
 
 // Returns commands for the transport and the next time to check quiet playback.

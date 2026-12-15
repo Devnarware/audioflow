@@ -26,7 +26,7 @@ function fixture(options = {}) {
   }
   const update = (now = 0) => plan(state, prefs, now);
   const actions = now => update(now).commands;
-  const confirm = cmd => publish(cmd.tab, player('auto', { token: cmd.token }), {}, cmd);
+  const confirm = cmd => publish(cmd.tab, player('auto', { run: cmd.run, token: cmd.token }), {}, cmd);
   const interrupt = () => {
     publish(1);
     publish(3);
@@ -252,11 +252,15 @@ test('exclusive ranks user starts above autoplay, then most recent start', () =>
   actions.forEach(f.confirm);
   assert.equal(status(f.state, f.prefs, 3).pending, 0);
   assert.deepEqual(f.actions(), []);
-  f.publish(1, player('playing', { intent: false, run: 2 }));
-  assert.deepEqual(f.actions(), []);
-  f.publish(1, player('playing', { intent: true, run: 3 }));
-  assert.deepEqual(f.actions(200), []);
-  assert.deepEqual(f.actions(970), []);
+  for (const run of [2, 3]) {
+    // The site restarts without a click, possibly with lingering activation.
+    f.publish(1, player('playing', { intent: run === 3, run }), {}, null, 200);
+    const retry = f.actions(200);
+    assert.deepEqual(retry.map(c => [c.tab, c.run]), [[1, run]]);
+    assert.deepEqual(f.actions(201), [], 'no duplicate pause on the same report');
+    f.confirm(retry[0]);
+    assert.deepEqual(f.actions(970), []);
+  }
   f.publish(1, player('playing', { intent: true, run: 4 }), {}, null, 1000);
   assert.equal(f.actions(1000)[0].tab, 3);
 });
@@ -377,4 +381,19 @@ test('only departure messages may come from cached or unloading documents', () =
   f.publish(3, player(), {doc: 'replacement'});
   removeDocument(f.state, 'd3');
   assert.equal(status(f.state, f.prefs, 3).foreground, 1);
+});
+
+test('a new exclusive winner gets a fresh pause budget after repeated restarts', () => {
+  const f = fixture({ mode: 'exclusive' });
+  f.publish(3);
+  for (let run = 1; run <= 3; run++) {
+    f.publish(1, player('playing', { run, intent: false }));
+    const [pause] = f.actions();
+    assert.equal(pause.tab, 1);
+    f.confirm(pause);
+  }
+  f.publish(3, player('paused'));
+  f.publish(4);
+  f.publish(1, player('playing', { run: 4, intent: false }));
+  assert.deepEqual(f.actions().map(c => c.tab), [1]);
 });

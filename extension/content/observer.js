@@ -7,6 +7,7 @@
   const detached = new WeakSet();
   const watched = new WeakSet();
   let nextId = 0;
+  let nextRun = 0;
   let revision = 0;
   let last = '';
   let hidden = false;
@@ -14,6 +15,7 @@
   // Only distinguish a new gesture from lingering activation immediately
   // after a pause in one-at-a-time mode. Never read or store key values.
   let gestureUntil = 0;
+  let inheritedActivationUntil = 0;
   let guard;
   let wakeControl = () => {};
 
@@ -21,10 +23,15 @@
     guard?.abort();
     gestureUntil = 0;
     guard = new AbortController();
-    const until = performance.now() + 750;
+    // Chromium can keep transient activation from the previous click for
+    // several seconds. During that interval require a new trusted gesture.
+    const now = performance.now();
+    inheritedActivationUntil = navigator.userActivation?.isActive ? now + 5000 : 0;
+    const until = Math.max(now + 750, inheritedActivationUntil);
     const remember = event => {
       if (event.isTrusted && !event.repeat && performance.now() < until) {
         gestureUntil = performance.now() + 750;
+        inheritedActivationUntil = 0;
         guard.abort();
       }
     };
@@ -33,7 +40,11 @@
     document.addEventListener('click', remember, options);
     document.addEventListener('keydown', remember, options);
     const current = guard;
-    setTimeout(() => current.abort(), 750);
+    setTimeout(() => current.abort(), until - now);
+  }
+
+  function hasActivation() {
+    return navigator.userActivation?.isActive === true && performance.now() >= inheritedActivationUntil;
   }
 
   function send(message) {
@@ -72,7 +83,7 @@
     if (!ids.has(el)) ids.set(el, ++nextId);
     if (!elements.has(el)) {
       elements.set(el, { id: ids.get(el), run: 0, live: false, started: false,
-        waiting: false, intent: false, gesture: false, hold: null, reportedEnded: false });
+        waiting: false, intent: false, gesture: false, hold: null, muted: false });
     }
   }
 
@@ -91,16 +102,23 @@
       info.live = info.started = info.waiting = false;
       return;
     }
-    if (!info.live || event === 'emptied') {
-      info.run++;
+    const muted = el.muted || el.volume === 0;
+    const starting = !info.live || event === 'emptied';
+    if (starting) {
+      // Reused detached elements may have left the active map between runs.
+      info.run = ++nextRun;
       info.live = true;
-      const audible = !(el.muted || el.volume === 0);
-      const consumeGesture = audible && !(readControl && !el.isConnected && readControl());
-      info.gesture = consumeGesture && gestureUntil > 0 && performance.now() < gestureUntil;
-      if (info.gesture) gestureUntil = 0;
-      info.intent = info.gesture || navigator.userActivation?.isActive === true;
       info.started = false;
     }
+    // Muted autoplay has no claim on focus. When the user unmutes it, sample
+    // intent at the audible transition, including volume zero to nonzero.
+    if (starting || (info.muted && !muted)) {
+      const consumeGesture = !muted && !(readControl && !el.isConnected && readControl());
+      info.gesture = consumeGesture && gestureUntil > 0 && performance.now() < gestureUntil;
+      if (info.gesture) gestureUntil = 0;
+      info.intent = info.gesture || hasActivation();
+    }
+    info.muted = muted;
     if (event === 'waiting' || event === 'stalled' || event === 'seeking') {
       info.waiting = true;
     } else if (event === 'playing' || (el.readyState >= 3 && !el.seeking)) {
@@ -188,12 +206,14 @@
     if (!live) return control = null;
     const same = live.track === control?.track;
     const now = performance.now();
-    if (!same || (live.playing && !control.playing)) {
-      const gesture = gestureUntil > 0 && now < gestureUntil;
+    const unmuted = same && live.playing && control.muted && !live.muted;
+    if (!same || (live.playing && !control.playing) || unmuted) {
+      const gesture = !live.muted && gestureUntil > 0 && now < gestureUntil;
       if (live.playing && gesture) gestureUntil = 0;
-      const recentIntent = same && control?.intent && !control.playing && (now - control.at) < 10000;
+      const recentIntent = same && control.intent && !control.playing &&
+        control.token === null && (now - control.at) < 10000;
       control = { run: ++controlRun, token: null, gesture, at: now,
-        intent: gesture || recentIntent || navigator.userActivation?.isActive === true };
+        intent: gesture || recentIntent || hasActivation() };
     }
     Object.assign(control, live);
     if (live.playing || live.muted) control.token = null;
@@ -262,18 +282,15 @@
         elements.delete(el);
         continue;
       }
-      if (isDetached && !info.hold && el.paused &&
-          ((el.ended && info.reportedEnded) ||
-           (!el.currentSrc && !el.srcObject && !el.getAttribute('src')))) {
-        detachListeners(el);
+      refresh(el, info);
+      if (isDetached && !info.hold && (el.paused || el.ended)) {
+        // Only the element itself owns its listeners. With no strong map
+        // entry it can be collected, or rejoin on its next native play event.
         elements.delete(el);
         continue;
       }
-      refresh(el, info);
       const status = el.ended ? 'ended' : el.paused ? (info.hold ? 'auto' : 'paused') :
         info.waiting ? 'waiting' : info.started ? 'playing' : 'starting';
-      if (isDetached && el.ended) info.reportedEnded = true;
-      else if (!el.ended) info.reportedEnded = false;
       const entry = {
         id: info.id, run: info.run, status, started: info.started, intent: info.intent, gesture: info.gesture,
         muted: el.muted || el.volume === 0, token: info.hold?.token ?? null
@@ -313,6 +330,7 @@
   }
 
   function handleMedia(event) {
+    if (hidden || disposed) return;
     const el = event.target;
     if (!(el instanceof HTMLMediaElement) || !event.isTrusted) return;
     if (event.currentTarget === el && el.isConnected) return;
@@ -328,6 +346,13 @@
     if (hidden || disposed) return;
     const el = event.relatedTarget;
     if (!(el instanceof HTMLMediaElement) || el.ownerDocument !== document) return;
+    // The main-world hook runs before play(). Avoid retaining a pending
+    // player if play() rejects and no native media event ever arrives.
+    if (!el.isConnected && el.paused) {
+      detached.add(el);
+      attachDetached(el);
+      return;
+    }
     const existed = elements.has(el);
     track(el, true);
     const info = elements.get(el);
@@ -352,6 +377,8 @@
       el.pause();
       if (!el.paused) return false;
       if (request.watchReplay) watchForReplay();
+      // A synchronous pause listener may already have retired this entry.
+      if (!el.isConnected && detached.has(el)) elements.set(el, info);
       info.hold = {
         token: request.token, src: el.currentSrc, object: el.srcObject, attr: el.getAttribute('src')
       };
@@ -426,7 +453,7 @@
 
   function hide() {
     hidden = true;
-    gestureUntil = 0;
+    inheritedActivationUntil = gestureUntil = 0;
     guard?.abort();
     wakeControl();
     control = null;
@@ -442,7 +469,7 @@
 
   function dispose() {
     disposed = true;
-    gestureUntil = 0;
+    inheritedActivationUntil = gestureUntil = 0;
     guard?.abort();
     wakeControl();
     control = null;

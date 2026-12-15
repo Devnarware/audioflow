@@ -13,8 +13,8 @@ def sample(x, y):
         return (0, 0, 0, 0)
     for i, height in enumerate((10, 25, 39, 21, 8)):
         if (x - 18 * (i - 2)) ** 2 + max(0, abs(y) - height + 6) ** 2 <= 36:
-            return (146, 250, 217, 255) if i == 2 else (255, 255, 255, 255)
-    return (78, 68, 210, 255)
+            return (255, 235, 185, 255) if i == 2 else (255, 255, 255, 255)
+    return (239, 79, 35, 255)
 
 
 def raster(size):
