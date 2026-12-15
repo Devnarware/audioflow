@@ -123,6 +123,7 @@ test('rapid deliberate replay wins over the old player, unlike an untrusted even
     first.start();
     await l.popup();
     assert.equal(second.paused, isTrusted);
+    assert.equal(first.paused, !isTrusted);
   }
 });
 
@@ -308,4 +309,176 @@ test('SoundCloud media pauses during a lesson and resumes after it stops', async
   await l.popup();
   assert.equal(music.paused, false);
   assert.deepEqual(l.calls, ['pause', 'resume']);
+});
+
+test('exclusive re-pauses automatic restarts, caps a retry storm and honors a fresh click', async () => {
+  const l = await lab();
+  await l.set('mode', 'exclusive');
+  const [music] = l.page(1);
+  const [video] = l.page(2);
+  music.start();
+  video.start();
+  await l.popup();
+  assert.ok(music.paused && !video.paused);
+  for (let n = 0; n < 2; n++) {
+    music.start();
+    await l.popup();
+    assert.ok(music.paused && !video.paused);
+  }
+  music.start();
+  assert.equal((await l.popup()).problem, 'pause');
+  for (let i = 0; i < 10; i++) {
+    music.stop();
+    music.start();
+    await l.popup();
+  }
+  assert.deepEqual(l.calls, ['pause', 'pause', 'pause']);
+  music.stop();
+  music.ownerDocument.listeners.click({ isTrusted: true });
+  music.start();
+  const view = await l.popup();
+  assert.ok(!music.paused && video.paused);
+  assert.equal(view.problem, null);
+  assert.equal(view.pending, 0);
+});
+
+test('exclusive gives a deliberate unmute priority over music, but ignores autoplay', async () => {
+  for (const mutedBy of ['muted', 'volume']) {
+    for (const intent of [true, false]) {
+      const l = await lab();
+      await l.set('mode', 'exclusive');
+      const [music] = l.page(1);
+      const [video] = l.page(2, 1, 'x.com');
+      const { userActivation } = l.pages.get(2);
+      userActivation.isActive = false;
+      music.start();
+      video[mutedBy] = mutedBy === 'muted' ? true : 0;
+      video.start();
+      await l.popup();
+      assert.deepEqual(l.calls, []);
+      userActivation.isActive = intent;
+      video[mutedBy] = mutedBy === 'muted' ? false : 0.6;
+      video.emit('volumechange');
+      await l.popup();
+      assert.equal(music.paused, intent);
+      assert.equal(video.paused, !intent);
+      assert.deepEqual(l.calls, ['pause']);
+    }
+  }
+});
+
+test('detached players release idle entries, rejoin on replay and keep valid resume holds', async () => {
+  const l = await lab();
+  const [example] = l.page(1);
+  const [video] = l.page(2);
+  const doc = example.ownerDocument;
+  function newAudio() {
+    const el = new example.constructor();
+    const listeners = {};
+    el.isConnected = false;
+    el.ownerDocument = doc;
+    el.addEventListener = (name, fn) => { listeners[name] = fn; };
+    el.removeEventListener = name => { delete listeners[name]; };
+    el.emit = type => listeners[type]?.({ type, target: el, currentTarget: el, isTrusted: true });
+    // The MAIN hook fires before the original play(), while paused is still true.
+    doc.listeners.__af_media__({ relatedTarget: el });
+    return el;
+  }
+  const tracked = () => l.api.storage.session.values.playback.frames.find(f => f.tab === 1).players;
+  const first = newAudio();
+  first.start();
+  assert.equal((await l.popup()).music, 1);
+  const original = tracked().find(p => p.started);
+  first.stop();
+  for (let i = 0; i < 100; ++i) {
+    const el = newAudio();
+    el.start();
+    if (i % 2) el.ended = true;
+    el.stop();
+  }
+  await l.popup();
+  assert.equal(tracked().length, 1, 'only the connected example remains');
+  first.start();
+  await l.popup();
+  assert.ok(tracked().find(p => p.id === original.id).run > original.run);
+  video.start();
+  assert.equal((await l.popup()).pending, 1);
+  assert.ok(first.paused);
+  video.stop();
+  assert.equal((await l.popup()).music, 1);
+  assert.equal(first.paused, false);
+});
+
+test('startup retries a failed storage read without overwriting user preferences', async () => {
+  const l = await lab();
+  await l.set('enabled', false);
+  const store = l.api.storage.local;
+  const read = store.get;
+  let offline = true;
+  store.get = key => offline ? Promise.reject(new Error('test storage outage')) : read(key);
+  await l.boot();
+  assert.equal((await l.popup()).error, true);
+  offline = false;
+  const result = await l.popup();
+  assert.equal(result.settings.enabled, false);
+  assert.equal(result.settings.delay, 0);
+  assert.deepEqual(l.calls, []);
+});
+
+test('a single failed session read recovers queued media reports and saved holds', async () => {
+  const l = await lab();
+  const [music] = l.page(1);
+  const [video] = l.page(2);
+  music.start();
+  video.start();
+  assert.equal((await l.popup()).pending, 1);
+  const store = l.api.storage.session;
+  const read = store.get;
+  store.get = async () => {
+    store.get = read;
+    throw new Error('test interrupted session read');
+  };
+  await l.boot();
+  video.stop();
+  const view = await l.popup();
+  assert.equal(view.pending, 0);
+  assert.equal(view.music, 1);
+  assert.deepEqual(l.calls, ['pause', 'resume']);
+});
+
+test('exclusive handles a muted Spotify control and a delayed site replay', async () => {
+  const l = await lab();
+  await l.set('mode', 'exclusive');
+  const [music] = l.page(1);
+  let muted = true;
+  let playing = true;
+  const button = {
+    getAttribute: name => name === 'aria-label' ? (playing ? 'Pause' : 'Play') : null,
+    click() { playing = !playing; site.notify(); }
+  };
+  const site = {
+    path: '/', buttons: () => [button],
+    query(selector) {
+      if (selector.includes('widget')) return { getAttribute: () => '/track/current' };
+      return selector.includes('volume-bar') && muted ? {} : null;
+    }
+  };
+  l.page(2, 0, 'open.spotify.com', site);
+  music.start();
+  assert.equal((await l.popup()).music, 1);
+  muted = false;
+  site.notify();
+  await l.popup();
+  assert.ok(music.paused && playing);
+  music.ownerDocument.listeners.click({ isTrusted: true });
+  music.start();
+  await l.popup();
+  assert.ok(!music.paused && !playing);
+  // The browser can still indicate activation from an earlier click.
+  await new Promise(resolve => setTimeout(resolve, 850));
+  playing = true;
+  site.notify();
+  await l.popup();
+  assert.ok(!music.paused && !playing);
+  assert.deepEqual(l.calls, ['pause', 'pause', 'pause']);
 });

@@ -14,7 +14,12 @@ let queue = Promise.resolve();
 // Serialize events including storage and command acknowledgments. A slow frame
 // cannot hold the queue indefinitely or answer on behalf of a newer document.
 function enqueue(job) {
-  const result = queue.then(job);
+  // A rejected startup read leaves state unset. Retry inside the serialized
+  // queue on the next event, without ever running on guessed preferences.
+  const result = queue.then(async () => {
+    if (!state) await initialize();
+    return job?.();
+  });
   queue = result.catch(error => {
     console.error('AudioFlow could not finish an update.', error.message);
     if (state) {
@@ -187,7 +192,7 @@ async function handlePage(message, frame) {
 }
 
 // Register listeners synchronously. The first queued job restores the session.
-enqueue(initialize);
+enqueue();
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id || !message || typeof message !== 'object') return;
   if (sender.url === popupURL) {

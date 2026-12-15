@@ -13,7 +13,12 @@ const html = asset('popup.html');
 const js = asset('popup.js').replace(/^import .*$/m, '');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-async function open(l) {
+class MapStorage extends Map {
+  getItem(key) { return this.get(key) ?? null; }
+  setItem(key, value) { this.set(key, String(value)); }
+}
+
+async function open(l, localStorage = new MapStorage()) {
   const { document, nodes, radios } = controls(html);
   const actions = [];
   const runtime = {
@@ -26,7 +31,7 @@ async function open(l) {
   };
   l.api.runtime.sendMessage = async message => runtime.onMessage.emit(message, { id: runtime.id });
   vm.runInNewContext(js, {
-    document, chrome: { runtime }, delays,
+    document, chrome: { runtime }, delays, localStorage,
     Option
   });
   await flush();
@@ -168,4 +173,38 @@ test('SoundCloud is enabled by default and can be switched off from Music sites'
   assert.ok(music.paused);
   await nodes.soundcloud.fire('change', {checked: false});
   assert.equal(nodes.sourceCount.textContent, '2 of 3 on');
+});
+
+test('dark is the default and theme choices survive reopening without playback changes', async () => {
+  const l = await lab();
+  const storage = new MapStorage();
+  const first = await open(l, storage);
+  assert.equal(first.nodes.popup.dataset.theme, 'dark');
+  assert.equal(first.nodes.theme['aria-label'], 'Switch to light mode');
+  await first.nodes.theme.fire('click');
+  assert.equal(first.nodes.popup.dataset.theme, 'light');
+  assert.equal(first.nodes.theme.title, 'Switch to dark mode');
+  assert.deepEqual(first.actions, []);
+
+  await l.boot();
+  const next = await open(l, storage);
+  assert.equal(next.nodes.popup.dataset.theme, 'light');
+  await next.nodes.enabled.fire('change', { checked: false });
+  assert.equal(next.nodes.popup.dataset.theme, 'light');
+  await next.nodes.theme.fire('click');
+  assert.equal(next.nodes.theme['aria-label'], 'Switch to light mode');
+  assert.deepEqual(next.actions, ['set']);
+  const last = await open(l, storage);
+  assert.equal(last.nodes.popup.dataset.theme, 'dark');
+  assert.equal(last.nodes.enabled.checked, false);
+});
+
+test('unavailable theme storage still permits temporary switching', async () => {
+  const blocked = () => { throw new Error('Storage unavailable'); };
+  const { nodes } = await open(await lab(), { getItem: blocked, setItem: blocked });
+  assert.equal(nodes.popup.dataset.theme, 'dark');
+  await nodes.theme.fire('click');
+  assert.equal(nodes.popup.dataset.theme, 'light');
+  assert.equal(nodes.warning.hidden, false);
+  assert.match(nodes.error.textContent, /couldn’t save/);
 });

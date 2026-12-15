@@ -90,9 +90,10 @@ export async function lab({ active = 1, delay = 0 } = {}) {
         api.runtime.onMessage.emit(structuredClone(message), sender, () => {});
       }
     };
-    pages.set(tab, { incoming, media, documentId, sender, window });
+    const userActivation = { isActive: true };
+    pages.set(tab, { incoming, media, documentId, sender, window, userActivation });
     vm.runInNewContext(observer, { window, document, HTMLMediaElement: Media,
-      navigator: { userActivation: { isActive: true } }, chrome: { runtime }, console, performance, AbortController, setTimeout,
+      navigator: { userActivation }, chrome: { runtime }, console, performance, AbortController, setTimeout,
       MutationObserver: class {
         constructor(fn) { if (adapter) adapter.notify = () => fn([]); }
         observe() {} disconnect() {}
